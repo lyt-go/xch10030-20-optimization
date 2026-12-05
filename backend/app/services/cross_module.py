@@ -344,11 +344,175 @@ def digitization_research_chain(artifact_id: str | None = None) -> dict[str, Any
                     })
 
         chain_data["has_research"] = len(chain_data["research"]) > 0
+        # 学术成果选用图源时读复拍候选清单：给出该藏品可引用/需补拍的数量。
+        if artifact:
+            chain_data["reshoot_summary"] = reshoot_candidates(
+                artifact=artifact.get("藏品名称", ""))["summary"]
         result["chains"].append(chain_data)
 
     result["research_count"] = len(_rows("research_pub"))
     result["total_chains"] = len(result["chains"])
     return result
+
+
+# ── 复拍候选清单（数字化项目采集任务查询优化）───────────────────────
+
+RESHOOT_OPEN_STATUSES = ("待领取", "已领取")
+THUMBNAIL_ROLES = ("thumbnail", "缩略图研究者")
+
+
+def _equipment_status_map() -> dict[str, str]:
+    return {
+        str(e.get("设备名称", "")): str(e.get("status", ""))
+        for e in _rows("equipment_calib")
+    }
+
+
+def _image_provenance(img: dict[str, Any], equip_status: dict[str, str]) -> dict[str, Any]:
+    """采集出处：设备停用不抹掉停用前确实形成的出处。"""
+    device = str(img.get("采集设备", ""))
+    state = equip_status.get(device, "未登记")
+    note = ""
+    if state == "已停用":
+        note = "设备已停用；停用前确实形成的采集出处仍然有效"
+    return {
+        "采集设备": device,
+        "采集日期": img.get("采集日期", ""),
+        "设备现状": state,
+        "出处有效": True,
+        "出处说明": note,
+    }
+
+
+def _reshoot_reason(img: dict[str, Any]) -> str:
+    if img.get("合规标记") == "仅供预览":
+        return "仅供预览的缩略图，不能刊用，需补拍母版"
+    if img.get("status") == "待核验":
+        return "合规性待核验，暂不能引用"
+    if img.get("status") == "已下线":
+        return "图像已下线，需重新采集"
+    return "不合规，需补拍"
+
+
+def reshoot_candidates(
+    artifact: str | None = None,
+    view: str | None = None,
+    purpose: str | None = None,
+    role: str = "master",
+) -> dict[str, Any]:
+    """按用途给出复拍候选清单：可继续引用 vs 仍需补拍。
+
+    - 研究者一次查询即可拿到清单，不必反复翻查采集任务记录。
+    - 只能拿到缩略图的研究者（role=thumbnail）可以看到复拍需要，
+      但无权查看的受限母版路径会被遮蔽。
+    """
+    images = _rows("image_asset")
+    if artifact:
+        images = [i for i in images if artifact in str(i.get("关联藏品", ""))]
+    if view:
+        images = [i for i in images if str(i.get("视角", "")) == view]
+
+    equip_status = _equipment_status_map()
+    thumbnail_only = role in THUMBNAIL_ROLES
+
+    def present(img: dict[str, Any]) -> dict[str, Any]:
+        path = str(img.get("存储路径", ""))
+        if thumbnail_only and img.get("图像级别") == "母版" and img.get("访问权限") == "受限":
+            path = "无权查看母版"
+        return {
+            "id": img["id"],
+            "关联藏品": img.get("关联藏品", ""),
+            "采集计划": img.get("采集计划", ""),
+            "视角": img.get("视角", ""),
+            "图像级别": img.get("图像级别", ""),
+            "合规标记": img.get("合规标记", ""),
+            "刊用状态": img.get("status", ""),
+            "访问权限": img.get("访问权限", ""),
+            "存储路径": path,
+            "证明材料": img.get("证明材料", ""),
+            "出处": _image_provenance(img, equip_status),
+        }
+
+    citable: list[dict[str, Any]] = []
+    need_reshoot: list[dict[str, Any]] = []
+    for img in images:
+        item = present(img)
+        if img.get("合规标记") == "合规" and img.get("status") in ("可用", "已刊用"):
+            citable.append(item)
+        else:
+            need_reshoot.append({**item, "复拍原因": _reshoot_reason(img)})
+
+    if view and not any(i.get("视角") == view for i in citable):
+        need_reshoot.append({
+            "id": None,
+            "关联藏品": artifact or "",
+            "视角": view,
+            "图像级别": "",
+            "合规标记": "",
+            "刊用状态": "",
+            "复拍原因": f"{view}视角暂无合规可引用图像，需安排补拍",
+        })
+
+    # 同一采集计划同一视角的未确认申请只出现一次（登记时已幂等合并）。
+    open_requests = [
+        {
+            "id": r["id"],
+            "申请人": r.get("申请人", ""),
+            "用途目的": r.get("用途目的", ""),
+            "所需视角": r.get("所需视角", ""),
+            "关联计划": r.get("关联计划", ""),
+            "status": r.get("status", ""),
+            "预约状态": r.get("预约状态", ""),
+            "开柜时段": r.get("开柜时段", ""),
+        }
+        for r in _rows("reshoot_request")
+        if r.get("status") in RESHOOT_OPEN_STATUSES
+        and (not artifact or artifact in str(r.get("关联藏品", "")))
+        and (not view or str(r.get("所需视角", "")) == view)
+    ]
+
+    pending_tasks = [
+        {"id": d["id"], "关联藏品": d.get("关联藏品", ""), "采集方式": d.get("采集方式", ""),
+         "status": d.get("status", "")}
+        for d in _rows("digitize_project")
+        if d.get("status") == "需补拍"
+        and (not artifact or artifact in str(d.get("关联藏品", "")))
+    ]
+
+    return {
+        "artifact": artifact or "",
+        "view": view or "",
+        "purpose": purpose or "",
+        "role": "thumbnail" if thumbnail_only else "master",
+        "citable": citable,
+        "need_reshoot": need_reshoot,
+        "open_requests": open_requests,
+        "pending_tasks": pending_tasks,
+        "summary": {
+            "citable_count": len(citable),
+            "need_reshoot_count": len(need_reshoot),
+            "open_request_count": len(open_requests),
+            "pending_task_count": len(pending_tasks),
+        },
+    }
+
+
+def publication_image_sources(research_id: int) -> dict[str, Any]:
+    """学术成果选用图源：读取该成果关联文物的复拍候选清单。"""
+    research = store.find("research_pub", research_id)
+    if research is None:
+        return {"error": f"研究成果 {research_id} 不存在或已归档"}
+    artifact = str(research.get("关联文物", ""))
+    return {
+        "research": {
+            "id": research["id"],
+            "成果标题": research.get("成果标题", ""),
+            "作者": research.get("作者", ""),
+            "status": research.get("status", ""),
+        },
+        "artifact": artifact,
+        "sources": reshoot_candidates(artifact=artifact, purpose="刊用"),
+    }
 
 
 # ── 综合管理链路 ──────────────────────────────────────────────────

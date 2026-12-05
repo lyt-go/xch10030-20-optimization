@@ -90,10 +90,10 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    entry, missing, message = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    return ActionResult(ok=True, message=message or f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
@@ -134,6 +134,24 @@ def exhibition_chain(exhibit_name: str | None = Query(default=None)) -> dict[str
 def digitize_research_chain(artifact_id: str | None = Query(default=None)) -> dict[str, Any]:
     """数字化研究链路：数字化项目 → 文物 → 学术成果"""
     return cross.digitization_research_chain(artifact_id)
+
+
+@cross_router.get("/reshoot-candidates")
+def reshoot_candidate_list(
+    artifact: str | None = Query(default=None),
+    view: str | None = Query(default=None),
+    purpose: str | None = Query(default=None),
+    role: str = Query(default="master"),
+) -> dict[str, Any]:
+    """复拍候选清单：按用途给出可继续引用与仍需补拍的图像，
+    缩略图角色可见复拍需要但看不到无权查看的母版路径。"""
+    return cross.reshoot_candidates(artifact, view, purpose, role)
+
+
+@cross_router.get("/publication-sources")
+def publication_sources(research_id: int = Query(...)) -> dict[str, Any]:
+    """学术成果选用图源：读取成果关联文物的复拍候选清单。"""
+    return cross.publication_image_sources(research_id)
 
 
 @cross_router.get("/management")

@@ -15,6 +15,8 @@ from app.services.loan_out import LoanOutService
 from app.services.transport_record import TransportRecordService
 from app.services.insurance_policy import InsurancePolicyService
 from app.services.digitize_project import DigitizeProjectService
+from app.services.image_asset import ImageAssetService
+from app.services.reshoot_request import ReshootRequestService
 from app.services.skill_training import SkillTrainingService
 from app.services.research_pub import ResearchPubService
 from app.services.annual_report import AnnualReportService
@@ -35,6 +37,8 @@ SERVICES: dict[str, BaseModuleService] = {
     "transport_record": TransportRecordService(),
     "insurance_policy": InsurancePolicyService(),
     "digitize_project": DigitizeProjectService(),
+    "image_asset": ImageAssetService(),
+    "reshoot_request": ReshootRequestService(),
     "skill_training": SkillTrainingService(),
     "research_pub": ResearchPubService(),
     "annual_report": AnnualReportService(),
